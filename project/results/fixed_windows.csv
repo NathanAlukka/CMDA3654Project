@@ -1,0 +1,2 @@
+train_start,train_end,forward_start,forward_end,cointegrated,hedge_ratio,intercept,coint_pvalue,spread_mean,spread_std
+2020-01-02,2022-12-30,2023-01-03,2026-11-19,0,0.8281705561901824,0.5041524873932506,0.14867601127626695,1.0103616943678674e-15,0.028683502456246512

@@ -1,0 +1,12 @@
+{
+  "source": "yfinance adjusted Close",
+  "requested_start": "2020-01-01",
+  "exclusive_end": "2026-11-20",
+  "downloaded_at_utc": "2026-11-28T15:12:58.513059+00:00",
+  "dropped_missing": {
+    "MA": 0,
+    "V": 0
+  },
+  "rows": 1731,
+  "sha256": "1eb1c92602850924e21e91ec2e6ffe58a290442e61541e7b5b74c0f32efe50af"
+}

@@ -1,260 +1,111 @@
-import pandas as pd
+"""Close-to-close share ledger. A close signal executes at the NEXT close."""
 import numpy as np
-import matplotlib.pyplot as plt
+import pandas as pd
 
 
-def run_backtest(
-    df,
-    entry_threshold=1.5,
-    exit_threshold=0.5,
-    test_start="2023-01-01",
-    test_end="2026-11-01",
-    initial_capital=100000
-):
+def run_backtest(df, entry_threshold=1.5, exit_threshold=.5,
+                 test_start='2023-01-01', test_end='2026-11-01',
+                 initial_capital=100000, cost_bps=5, weighting='hedge',
+                 stop=4., max_holding=60, plot=False):
+    """Freeze shares and hedge ratio at entry; gross exposure = entry equity.
+
+    Costs apply to traded dollar notional on both entry and exit. Idle cash
+    earns zero; financing, borrow charges and taxes are excluded. Signals at
+    close t execute at close t+1; shares first earn returns on t+1 to t+2.
+    Test starts flat, ends with liquidation. Costs reduce cash immediately.
+    The third return value is a complete closed-trade ledger.
     """
-    Backtests the pairs trading strategy using the z-scores
-    created by the main pairs-trading model.
-
-    position_y:
-        1  = long V, short MA
-        -1 = short V, long MA
-        0  = no position
-    """
-
-    # Only evaluate the strategy on the test period
+    if weighting not in {'hedge', 'equal'}:
+        raise ValueError('weighting must be hedge or equal')
+    if not 0 <= exit_threshold < entry_threshold < stop:
+        raise ValueError('Require 0 <= exit < entry < stop')
+    if cost_bps < 0 or initial_capital <= 0 or max_holding < 1:
+        raise ValueError('Invalid costs, capital or holding limit')
     bt = df.loc[test_start:test_end].copy()
-
-    # The main notebook stores MA and V as log prices.
-    # Convert them back to actual prices for return calculations.
-    bt["MA_price"] = np.exp(bt["MA"])
-    bt["V_price"] = np.exp(bt["V"])
-
-    # ---------------------------------------------------------
-    # 1. BUILD TRADING POSITIONS
-    # ---------------------------------------------------------
-
-    positions_y = []
-    current_position = 0
-
-    for _, row in bt.iterrows():
-
-        z = row["zscore"]
-        cointegrated = row["cointegrated"]
-
-        # If pair is no longer cointegrated, close the trade
-        if pd.isna(z) or cointegrated != 1:
-            current_position = 0
-
-        # No current trade: check entry conditions
-        elif current_position == 0:
-
-            # V relatively underpriced
-            if z < -entry_threshold:
-                current_position = 1
-
-            # V relatively overpriced
-            elif z > entry_threshold:
-                current_position = -1
-
-        # Currently long V / short MA
-        elif current_position == 1:
-
-            # Spread has reverted toward normal
-            if z > -exit_threshold:
-                current_position = 0
-
-        # Currently short V / long MA
-        elif current_position == -1:
-
-            # Spread has reverted toward normal
-            if z < exit_threshold:
-                current_position = 0
-
-        positions_y.append(current_position)
-
-    bt["bt_position_y"] = positions_y
-    bt["bt_position_x"] = -bt["bt_position_y"]
-
-    # ---------------------------------------------------------
-    # 2. CALCULATE STOCK RETURNS
-    # ---------------------------------------------------------
-
-    bt["MA_return"] = bt["MA_price"].pct_change()
-    bt["V_return"] = bt["V_price"].pct_change()
-
-    # Shift positions by one day.
-    # Today's signal is used for the NEXT day's return.
-    # This prevents look-ahead bias.
-    bt["effective_position_x"] = bt["bt_position_x"].shift(1).fillna(0)
-    bt["effective_position_y"] = bt["bt_position_y"].shift(1).fillna(0)
-
-    # Equal allocation to both sides of the pair
-    bt["strategy_return"] = (
-        0.5 * bt["effective_position_x"] * bt["MA_return"]
-        + 0.5 * bt["effective_position_y"] * bt["V_return"]
-    )
-
-    # ---------------------------------------------------------
-    # 3. PORTFOLIO VALUE
-    # ---------------------------------------------------------
-
-    bt["portfolio_value"] = (
-        initial_capital
-        * (1 + bt["strategy_return"]).cumprod()
-    )
-
-    # ---------------------------------------------------------
-    # 4. DRAWDOWN
-    # ---------------------------------------------------------
-
-    bt["running_max"] = bt["portfolio_value"].cummax()
-
-    bt["drawdown"] = (
-        bt["portfolio_value"] / bt["running_max"] - 1
-    )
-
-    # ---------------------------------------------------------
-    # 5. IDENTIFY INDIVIDUAL TRADES
-    # ---------------------------------------------------------
-
-    active_position = bt["effective_position_y"]
-
-    new_trade = (
-        (active_position != 0)
-        & (active_position != active_position.shift(1))
-    )
-
-    bt["trade_id"] = new_trade.cumsum()
-
-    trade_data = bt[active_position != 0]
-
-    trade_returns = (
-        trade_data.groupby("trade_id")["strategy_return"]
-        .apply(lambda x: (1 + x).prod() - 1)
-    )
-
-    # ---------------------------------------------------------
-    # 6. PERFORMANCE METRICS
-    # ---------------------------------------------------------
-
-    total_return = (
-        bt["portfolio_value"].iloc[-1] / initial_capital - 1
-    )
-
-    number_of_trades = len(trade_returns)
-
-    winning_trades = (trade_returns > 0).sum()
-    losing_trades = (trade_returns < 0).sum()
-
-    if number_of_trades > 0:
-        win_rate = winning_trades / number_of_trades
-        average_trade_return = trade_returns.mean()
-    else:
-        win_rate = np.nan
-        average_trade_return = np.nan
-
-    daily_returns = bt["strategy_return"].dropna()
-
-    if daily_returns.std() != 0:
-        sharpe_ratio = (
-            daily_returns.mean()
-            / daily_returns.std()
-            * np.sqrt(252)
-        )
-    else:
-        sharpe_ratio = np.nan
-
-    annualized_volatility = (
-        daily_returns.std() * np.sqrt(252)
-    )
-
-    max_drawdown = bt["drawdown"].min()
-
-    # ---------------------------------------------------------
-    # 7. PERFORMANCE SUMMARY
-    # ---------------------------------------------------------
-
-    summary = pd.DataFrame({
-        "Metric": [
-            "Initial Portfolio",
-            "Final Portfolio",
-            "Total Return",
-            "Number of Trades",
-            "Winning Trades",
-            "Losing Trades",
-            "Win Rate",
-            "Average Trade Return",
-            "Annualized Volatility",
-            "Sharpe Ratio",
-            "Maximum Drawdown"
-        ],
-
-        "Value": [
-            initial_capital,
-            bt["portfolio_value"].iloc[-1],
-            total_return,
-            number_of_trades,
-            winning_trades,
-            losing_trades,
-            win_rate,
-            average_trade_return,
-            annualized_volatility,
-            sharpe_ratio,
-            max_drawdown
-        ]
-    })
-
-    print("\nPAIRS TRADING BACKTEST RESULTS")
-    print("--------------------------------")
-
-    print(f"Initial Portfolio:     ${initial_capital:,.2f}")
-    print(f"Final Portfolio:       ${bt['portfolio_value'].iloc[-1]:,.2f}")
-    print(f"Total Return:          {total_return:.2%}")
-    print(f"Number of Trades:      {number_of_trades}")
-    print(f"Winning Trades:        {winning_trades}")
-    print(f"Losing Trades:         {losing_trades}")
-    print(f"Win Rate:              {win_rate:.2%}")
-    print(f"Average Trade Return:  {average_trade_return:.2%}")
-    print(f"Annualized Volatility: {annualized_volatility:.2%}")
-    print(f"Sharpe Ratio:          {sharpe_ratio:.2f}")
-    print(f"Maximum Drawdown:      {max_drawdown:.2%}")
-
-    # ---------------------------------------------------------
-    # 8. PERFORMANCE GRAPHS
-    # ---------------------------------------------------------
-
-    plt.figure(figsize=(12, 6))
-
-    plt.plot(
-        bt.index,
-        bt["portfolio_value"],
-        label="Pairs Trading Portfolio"
-    )
-
-    plt.axhline(
-        initial_capital,
-        linestyle="--",
-        label="Initial Capital"
-    )
-
-    plt.title("Pairs Trading Portfolio Value")
-    plt.xlabel("Date")
-    plt.ylabel("Portfolio Value ($)")
-    plt.legend()
-    plt.grid(alpha=0.3)
-    plt.show()
-
-    plt.figure(figsize=(12, 5))
-
-    plt.plot(
-        bt.index,
-        bt["drawdown"]
-    )
-
-    plt.title("Pairs Trading Portfolio Drawdown")
-    plt.xlabel("Date")
-    plt.ylabel("Drawdown")
-    plt.grid(alpha=0.3)
-    plt.show()
-
-    return bt, summary, trade_returns
+    if len(bt) < 2:
+        raise ValueError('Need at least two test observations')
+    prices = np.exp(bt[['MA', 'V']])
+    cash = float(initial_capital)
+    shares = np.zeros(2)
+    direction = 0
+    blocked = False
+    trade = None
+    trades, rows = [], []
+    previous_equity = initial_capital
+    for i, date in enumerate(bt.index):
+        px = prices.iloc[i].to_numpy()
+        equity_before = cash + shares @ px
+        gross_pnl = equity_before - previous_equity
+        cost = 0.
+        reason = ''
+        signal = bt.iloc[i-1] if i else None
+        z = float(signal.zscore) if signal is not None else np.nan
+        eligible = signal is not None and signal.cointegrated == 1 and np.isfinite(z)
+        if blocked and eligible and abs(z) < entry_threshold:
+            blocked = False
+        if direction:
+            if i == len(bt)-1:
+                reason = 'test_end'
+            elif not eligible:
+                reason = 'ineligible'
+            elif abs(z) >= stop:
+                reason, blocked = 'stop', True
+            elif i - trade['entry_index'] >= max_holding:
+                reason = 'max_holding'
+            elif (direction == 1 and z >= -exit_threshold) or (direction == -1 and z <= exit_threshold):
+                reason = 'reversion'
+            if reason:
+                cost = np.abs(shares * px).sum() * cost_bps / 1e4
+                cash += shares @ px - cost
+                shares[:] = 0
+                trade.update(exit_date=date, exit_signal_date=bt.index[i-1],
+                             exit_zscore=z, exit_reason=reason,
+                             holding_days=i-trade['entry_index'],
+                             net_pnl=cash-trade['entry_equity'],
+                             transaction_cost=trade['entry_cost']+cost)
+                trade['net_return'] = trade['net_pnl']/trade['entry_equity']
+                trades.append(trade)
+                trade, direction = None, 0
+        elif i < len(bt)-1 and eligible and not blocked and entry_threshold < abs(z) < stop:
+            beta = float(signal.hedge_ratio)
+            if np.isfinite(beta):
+                direction = 1 if z < 0 else -1
+                weights = np.array([-beta, 1.]) if weighting == 'hedge' else np.array([-1., 1.])
+                weights = direction * weights / np.abs(weights).sum()
+                shares = equity_before * weights / px
+                cost = np.abs(shares*px).sum()*cost_bps/1e4
+                cash -= shares @ px + cost
+                trade = dict(entry_date=date, entry_signal_date=bt.index[i-1],
+                             entry_index=i, entry_zscore=z, hedge_ratio=beta,
+                             direction=direction, entry_equity=equity_before, entry_cost=cost)
+        equity = cash + shares @ px
+        rows.append(dict(portfolio_value=equity, gross_pnl=gross_pnl,
+                         transaction_cost=cost, net_pnl=equity-previous_equity,
+                         strategy_return=equity/previous_equity-1,
+                         position_y=direction, shares_MA=shares[0], shares_V=shares[1],
+                         gross_exposure=np.abs(shares*px).sum(), exit_reason=reason))
+        previous_equity = equity
+    ledger = pd.DataFrame(rows, index=bt.index)
+    for col in ledger: bt[col] = ledger[col]
+    bt['drawdown'] = bt.portfolio_value / bt.portfolio_value.cummax().clip(lower=initial_capital)-1
+    columns = ['entry_date','entry_signal_date','entry_index','entry_zscore','hedge_ratio',
+               'direction','entry_equity','entry_cost','exit_date','exit_signal_date',
+               'exit_zscore','exit_reason','holding_days','net_pnl','transaction_cost','net_return']
+    trade_log = pd.DataFrame(trades, columns=columns)
+    r = bt.strategy_return
+    std = r.std()
+    metrics = {'Initial Portfolio': initial_capital, 'Final Portfolio': bt.portfolio_value.iloc[-1],
+               'Total Return': bt.portfolio_value.iloc[-1]/initial_capital-1,
+               'Number of Trades': len(trade_log),
+               'Win Rate': (trade_log.net_return > 0).mean() if len(trade_log) else np.nan,
+               'Average Trade Return': trade_log.net_return.mean(),
+               'Annualized Volatility': std*np.sqrt(252),
+               'Sharpe Ratio': r.mean()/std*np.sqrt(252) if std > 0 else np.nan,
+               'Maximum Drawdown': bt.drawdown.min(),
+               'Transaction Costs': bt.transaction_cost.sum()}
+    summary = pd.DataFrame({'Metric': list(metrics), 'Value': list(metrics.values())})
+    if plot:
+        import matplotlib.pyplot as plt
+        bt.portfolio_value.plot(title='Portfolio value'); plt.show()
+        bt.drawdown.plot(title='Drawdown'); plt.show()
+    return bt, summary, trade_log

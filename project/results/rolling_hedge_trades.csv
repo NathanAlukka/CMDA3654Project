@@ -1,0 +1,2 @@
+entry_date,entry_signal_date,entry_index,entry_zscore,hedge_ratio,direction,entry_equity,entry_cost,exit_date,exit_signal_date,exit_zscore,exit_reason,holding_days,net_pnl,transaction_cost,net_return
+2025-08-01,2025-07-31,646,-3.7139256946230264,0.8415115334636892,1,100000.0,49.999999999999986,2025-08-04,2025-08-01,-4.719849729496766,stop,1,-462.21123378710763,100.62884735166107,-0.004622112337871076
